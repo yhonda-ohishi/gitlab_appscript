@@ -164,7 +164,7 @@ function getColumnMappingSettings() {
       const defaultInternalKeys = ['iid', 'title', 'state', 'category', 'fixContent', 'detail',
                                     'author', 'assignee', 'createdAt', 'updatedAt', 'branch',
                                     'lastCommitMessage', 'commitSha', 'commitDate', 'progress',
-                                    'specLink', 'checklistLink', 'url', 'executionTime'];
+                                    'specLink', 'checklistLink', 'branchUrl', 'merged', 'issueUrl', 'executionTime'];
       const isReversed = defaultInternalKeys.includes(firstKey);
       Logger.log('保存データ最初のキー: "' + firstKey + '", 逆マッピング判定: ' + isReversed);
 
@@ -214,7 +214,7 @@ function getColumnMapping() {
       const defaultInternalKeys = ['iid', 'title', 'state', 'category', 'fixContent', 'detail',
                                     'author', 'assignee', 'createdAt', 'updatedAt', 'branch',
                                     'lastCommitMessage', 'commitSha', 'commitDate', 'progress',
-                                    'specLink', 'checklistLink', 'url', 'executionTime'];
+                                    'specLink', 'checklistLink', 'branchUrl', 'merged', 'issueUrl', 'executionTime'];
       const isReversed = defaultInternalKeys.includes(firstKey);
 
       if (isReversed) {
@@ -258,7 +258,9 @@ function getDefaultColumnMapping() {
     '進捗': 'progress',
     '仕様書': 'specLink',
     'チェックリスト': 'checklistLink',
-    'GItLab': 'url',
+    'Branch URL': 'branchUrl',
+    'Merged': 'merged',
+    'Issue URL': 'issueUrl',
     '取得日時': 'executionTime'
   };
 }
@@ -513,7 +515,7 @@ function showColumnMappingDialog() {
             const internalKeyOrder = ['iid', 'title', 'state', 'category', 'fixContent', 'detail',
                                        'author', 'assignee', 'createdAt', 'updatedAt', 'branch',
                                        'lastCommitMessage', 'commitSha', 'commitDate', 'progress',
-                                       'specLink', 'checklistLink', 'url', 'executionTime'];
+                                       'specLink', 'checklistLink', 'branchUrl', 'merged', 'issueUrl', 'executionTime'];
 
             internalKeyOrder.forEach(function(internalKey) {
               const row = document.createElement('div');
@@ -731,6 +733,13 @@ function syncOpenIssuesWithBranchCommits() {
   const issuesUrl = `${GITLAB_URL}/projects/${encodeURIComponent(PROJECT_ID)}/issues?state=opened`;
   const openIssues = fetchAllPages(issuesUrl, options);
   Logger.log(`取得したissue数: ${openIssues.length}`);
+
+  // プロジェクトのWeb URLを取得（ブランチURL構築に使用）
+  const projectUrl = `${GITLAB_URL}/projects/${encodeURIComponent(PROJECT_ID)}`;
+  const projectResponse = UrlFetchApp.fetch(projectUrl, options);
+  const project = JSON.parse(projectResponse.getContentText());
+  const projectWebUrl = project.web_url;
+  Logger.log(`プロジェクトURL: ${projectWebUrl}`);
   
   Logger.log('=== branchを取得中 ===');
   const branchesUrl = `${GITLAB_URL}/projects/${encodeURIComponent(PROJECT_ID)}/repository/branches`;
@@ -749,6 +758,8 @@ function syncOpenIssuesWithBranchCommits() {
     let lastCommitSha = '';
     let lastCommitDate = '';
     let progress = extractedFields.progress;
+    let branchUrl = '';
+    let merged = '';
 
     const relatedBranch = branches.find(branch => {
       const branchNameLower = branch.name.toLowerCase();
@@ -758,6 +769,8 @@ function syncOpenIssuesWithBranchCommits() {
 
     if (relatedBranch) {
       branchName = relatedBranch.name;
+      branchUrl = `${projectWebUrl}/-/tree/${branchName}?ref_type=heads`;
+      merged = relatedBranch.merged ? 'Yes' : 'No';
       const commit = relatedBranch.commit;
       lastCommitMessage = commit.title;
       lastCommitSha = commit.short_id;
@@ -768,6 +781,8 @@ function syncOpenIssuesWithBranchCommits() {
       branchName = extractedFields.branchName;
       const exactBranch = branches.find(b => b.name === branchName);
       if (exactBranch) {
+        branchUrl = `${projectWebUrl}/-/tree/${branchName}?ref_type=heads`;
+        merged = exactBranch.merged ? 'Yes' : 'No';
         const commit = exactBranch.commit;
         lastCommitMessage = commit.title;
         lastCommitSha = commit.short_id;
@@ -786,7 +801,8 @@ function syncOpenIssuesWithBranchCommits() {
       branch: branchName, lastCommitMessage: lastCommitMessage, commitSha: lastCommitSha, commitDate: lastCommitDate,
       progress: progress !== null ? `${progress}%` : '',
       specLink: extractedFields.specLink, checklistLink: extractedFields.checklistLink,
-      url: issue.web_url, executionTime: executionTime
+      branchUrl: branchUrl, merged: merged,
+      issueUrl: issue.web_url, executionTime: executionTime
     };
 
     writeDataToRow(sheet, rowIndex, dataObj, columnMap, HEADER_ROW);
@@ -844,6 +860,11 @@ function findRowByIssueId(sheet, issueId, idColumn, headerRow) {
   for (let i = 0; i < ids.length; i++) {
     const sheetId = ids[i][0];
 
+    // 空の値はスキップ
+    if (sheetId === '' || sheetId === null || sheetId === undefined) {
+      continue;
+    }
+
     try {
       // 型変換して比較（数値と文字列の両方に対応）
       const sheetIdNum = typeof sheetId === 'number' ? sheetId : parseInt(sheetId);
@@ -853,8 +874,9 @@ function findRowByIssueId(sheet, issueId, idColumn, headerRow) {
         Logger.log(`  行${i + headerRow + 1}: シートのID="${sheetId}" (型: ${typeof sheetId}) → 数値: ${sheetIdNum}`);
       }
 
-      // 厳密比較と型変換後の比較の両方を試す
-      if (sheetId === issueId || (!isNaN(sheetIdNum) && !isNaN(issueIdNum) && sheetIdNum === issueIdNum)) {
+      // 型変換後の比較のみ（厳密比較は削除）
+      // NaNチェックと、元の値が有効な数値であることを確認
+      if (!isNaN(sheetIdNum) && !isNaN(issueIdNum) && sheetIdNum === issueIdNum) {
         Logger.log(`  → マッチ！行${i + headerRow + 1}を返す`);
         return i + headerRow + 1;
       }
