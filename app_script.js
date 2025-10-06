@@ -743,19 +743,19 @@ function syncOpenIssuesWithBranchCommits() {
   openIssues.forEach((issue, index) => {
     const rowIndex = findRowByIssueId(sheet, issue.iid, columnMap.iid, HEADER_ROW);
     const extractedFields = extractFields(issue.description);
-    
+
     let branchName = '';
     let lastCommitMessage = '';
     let lastCommitSha = '';
     let lastCommitDate = '';
     let progress = extractedFields.progress;
-    
+
     const relatedBranch = branches.find(branch => {
       const branchNameLower = branch.name.toLowerCase();
       const issueId = issue.iid.toString();
       return branchNameLower.includes(`#${issueId}`) || branchNameLower.includes(`${issueId}-`);
     });
-    
+
     if (relatedBranch) {
       branchName = relatedBranch.name;
       const commit = relatedBranch.commit;
@@ -776,7 +776,7 @@ function syncOpenIssuesWithBranchCommits() {
         if (commitProgress && commitProgress.progress !== null) progress = commitProgress.progress;
       }
     }
-    
+
     const dataObj = {
       iid: issue.iid, title: issue.title, state: 'opened',
       category: extractedFields.category, fixContent: extractedFields.fixContent, detail: extractedFields.detail,
@@ -788,10 +788,9 @@ function syncOpenIssuesWithBranchCommits() {
       specLink: extractedFields.specLink, checklistLink: extractedFields.checklistLink,
       url: issue.web_url, executionTime: executionTime
     };
-    
+
     writeDataToRow(sheet, rowIndex, dataObj, columnMap, HEADER_ROW);
-    if (rowIndex === -1) Logger.log(`[${index + 1}/${openIssues.length}] 新規追加: #${issue.iid}`);
-    else Logger.log(`[${index + 1}/${openIssues.length}] 更新: #${issue.iid}`);
+    Logger.log(`[${index + 1}/${openIssues.length}] 更新: #${issue.iid}`);
   });
   
   Logger.log('=== closeされたissueを確認中 ===');
@@ -800,7 +799,12 @@ function syncOpenIssuesWithBranchCommits() {
 }
 
 function writeDataToRow(sheet, rowIndex, dataObj, columnMap, headerRow) {
-  if (rowIndex === -1) rowIndex = sheet.getLastRow() + 1;
+  // rowIndex === -1 の場合は既存行が見つからなかったので、何もしない（新規追加しない）
+  if (rowIndex === -1) {
+    Logger.log('警告: 既存行が見つからないため、スキップします');
+    return;
+  }
+
   Object.keys(dataObj).forEach(key => {
     const colIndex = columnMap[key];
     // 列インデックスが存在し、かつ有効な値の場合のみ書き込む
@@ -835,9 +839,32 @@ function findRowByIssueId(sheet, issueId, idColumn, headerRow) {
   const lastRow = sheet.getLastRow();
   if (lastRow <= headerRow) return -1;
   const ids = sheet.getRange(headerRow + 1, idColumn, lastRow - headerRow, 1).getValues();
+  Logger.log(`findRowByIssueId: 探しているissueId=${issueId} (型: ${typeof issueId}), idColumn=${idColumn}`);
+
   for (let i = 0; i < ids.length; i++) {
-    if (ids[i][0] === issueId) return i + headerRow + 1;
+    const sheetId = ids[i][0];
+
+    try {
+      // 型変換して比較（数値と文字列の両方に対応）
+      const sheetIdNum = typeof sheetId === 'number' ? sheetId : parseInt(sheetId);
+      const issueIdNum = typeof issueId === 'number' ? issueId : parseInt(issueId);
+
+      if (i < 3) {  // 最初の3行だけログ出力
+        Logger.log(`  行${i + headerRow + 1}: シートのID="${sheetId}" (型: ${typeof sheetId}) → 数値: ${sheetIdNum}`);
+      }
+
+      // 厳密比較と型変換後の比較の両方を試す
+      if (sheetId === issueId || (!isNaN(sheetIdNum) && !isNaN(issueIdNum) && sheetIdNum === issueIdNum)) {
+        Logger.log(`  → マッチ！行${i + headerRow + 1}を返す`);
+        return i + headerRow + 1;
+      }
+    } catch (e) {
+      // 型変換エラーはスキップ
+      continue;
+    }
   }
+
+  Logger.log(`  → 見つからず、新規追加（-1を返す）`);
   return -1;
 }
 
