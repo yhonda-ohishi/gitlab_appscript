@@ -748,9 +748,12 @@ function syncOpenIssuesWithBranchCommits() {
   
   Logger.log('=== Spreadsheetに書き込み中 ===');
   const openIssueIds = new Set(openIssues.map(issue => issue.iid));
-  
+
+  // 既存のID列を一括取得してMapに格納（高速化）
+  const issueIdMap = buildIssueIdMap(sheet, columnMap.iid, HEADER_ROW);
+
   openIssues.forEach((issue, index) => {
-    const rowIndex = findRowByIssueId(sheet, issue.iid, columnMap.iid, HEADER_ROW);
+    const rowIndex = issueIdMap.get(issue.iid) || -1;
     const extractedFields = extractFields(issue.description);
 
     let branchName = '';
@@ -837,18 +840,81 @@ function updateClosedIssues(sheet, openIssueIds, columnMap, headerRow, execution
   const stateCol = columnMap.state;
   const timeCol = columnMap.executionTime;
   if (!idCol || !stateCol) return;
+
+  // ID列とState列を一括取得
+  const rowCount = lastRow - headerRow;
+  const ids = sheet.getRange(headerRow + 1, idCol, rowCount, 1).getValues();
+  const states = sheet.getRange(headerRow + 1, stateCol, rowCount, 1).getValues();
+
+  const updatesToState = [];
+  const updatesToTime = [];
   let closedCount = 0;
-  for (let i = headerRow + 1; i <= lastRow; i++) {
-    const issueId = sheet.getRange(i, idCol).getValue();
-    const currentState = sheet.getRange(i, stateCol).getValue();
+
+  for (let i = 0; i < rowCount; i++) {
+    const issueId = ids[i][0];
+    const currentState = states[i][0];
+
     if (issueId && !openIssueIds.has(issueId) && currentState !== 'closed') {
-      sheet.getRange(i, stateCol).setValue('closed');
-      if (timeCol) sheet.getRange(i, timeCol).setValue(executionTime);
+      updatesToState.push(['closed']);
+      if (timeCol) updatesToTime.push([executionTime]);
       Logger.log(`  → #${issueId} を closed に更新`);
       closedCount++;
+    } else {
+      updatesToState.push([currentState]);
+      if (timeCol) updatesToTime.push([states[i][0]]);
     }
   }
+
+  // 一括更新
+  if (closedCount > 0) {
+    sheet.getRange(headerRow + 1, stateCol, rowCount, 1).setValues(updatesToState);
+    if (timeCol) {
+      const times = sheet.getRange(headerRow + 1, timeCol, rowCount, 1).getValues();
+      for (let i = 0; i < rowCount; i++) {
+        const issueId = ids[i][0];
+        const currentState = states[i][0];
+        if (issueId && !openIssueIds.has(issueId) && currentState !== 'closed') {
+          times[i][0] = executionTime;
+        }
+      }
+      sheet.getRange(headerRow + 1, timeCol, rowCount, 1).setValues(times);
+    }
+  }
+
   Logger.log(`closeされたissue: ${closedCount} 件`);
+}
+
+function buildIssueIdMap(sheet, idColumn, headerRow) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= headerRow) return new Map();
+
+  const ids = sheet.getRange(headerRow + 1, idColumn, lastRow - headerRow, 1).getValues();
+  const idMap = new Map();
+
+  for (let i = 0; i < ids.length; i++) {
+    const sheetId = ids[i][0];
+
+    // 空の値はスキップ
+    if (sheetId === '' || sheetId === null || sheetId === undefined) {
+      continue;
+    }
+
+    try {
+      // 型変換して数値化
+      const sheetIdNum = typeof sheetId === 'number' ? sheetId : parseInt(sheetId);
+
+      // 有効な数値の場合のみMapに追加
+      if (!isNaN(sheetIdNum)) {
+        idMap.set(sheetIdNum, i + headerRow + 1);
+      }
+    } catch (e) {
+      // 型変換エラーはスキップ
+      continue;
+    }
+  }
+
+  Logger.log(`buildIssueIdMap: ${idMap.size} 件のIDをマップに格納しました`);
+  return idMap;
 }
 
 function findRowByIssueId(sheet, issueId, idColumn, headerRow) {
